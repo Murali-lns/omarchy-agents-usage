@@ -104,6 +104,12 @@ Item {
     onTriggered: root.killLeaked(opencodeGoProcess, opencodeGoExitGuard)
   }
   Timer {
+    id: claudeHermesDeadlineTimer
+    interval: root.collectorDeadlineMs
+    repeat: false
+    onTriggered: root.killLeaked(claudeHermesProcess, claudeHermesExitGuard)
+  }
+  Timer {
     id: modelHistoryDeadlineTimer
     interval: root.collectorDeadlineMs
     repeat: false
@@ -252,6 +258,11 @@ Item {
     id: opencodeGoExitGuard
     property bool active: false
     onActiveChanged: if (active) opencodeGoDeadlineTimer.restart()
+  }
+  QtObject {
+    id: claudeHermesExitGuard
+    property bool active: false
+    onActiveChanged: if (active) claudeHermesDeadlineTimer.restart()
   }
   QtObject {
     id: modelHistoryExitGuard
@@ -591,6 +602,36 @@ Item {
     }
   }
 
+  readonly property string claudeHermesCollectorPath: {
+    var resolved = Qt.resolvedUrl("claude-hermes-collector.py").toString().replace(/^file:\/\//, "")
+    if (resolved && resolved.indexOf("/") !== -1) {
+      return resolved
+    }
+    return home + "/.config/omarchy/plugins/io.github.murali-lns.agents-usage/claude-hermes-collector.py"
+  }
+
+  Process {
+    id: claudeHermesProcess
+    running: false
+    clearEnvironment: true
+    environment: root.minimalChildEnv
+    workingDirectory: "/"
+    onExited: {
+      claudeHermesExitGuard.active = false
+      root.rescanAgents()
+      root.checkPendingUpdate()
+    }
+
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var message = String(text || "")
+        if (message.length > root.consoleMessageCapChars) message = message.substring(0, root.consoleMessageCapChars)
+        if (message.trim() !== "") console.warn("agents/claude-hermes", message.trim())
+      }
+    }
+  }
+
   readonly property string modelHistoryCollectorPath: {
     var resolved = Qt.resolvedUrl("model-history-collector.py").toString().replace(/^file:\/\//, "")
     if (resolved && resolved.indexOf("/") !== -1) {
@@ -636,7 +677,7 @@ Item {
   function checkPendingUpdate() {
     if (!root.primaryLaunchInProgress && !updateProcess.running && !hermesProcess.running
         && !grokProcess.running && !antigravityProcess.running && !opencodeGoProcess.running
-        && !modelHistoryProcess.running) {
+        && !claudeHermesProcess.running && !modelHistoryProcess.running) {
       if (root.modelHistoryRequested) {
         root.modelHistoryRequested = false
         modelHistoryProcess.command = root.modelHistoryCommand()
@@ -689,11 +730,20 @@ Item {
     return false
   }
 
+  function claudeHermesWanted(agentIds) {
+    if (!providerEnabled("claude-hermes")) return false
+    if (!agentIds || agentIds.length === 0) return true
+    for (var i = 0; i < agentIds.length; i++) {
+      if (agentIds[i] === "claude-hermes") return true
+    }
+    return false
+  }
+
   function updateWanted(agentIds) {
     if (!agentIds || agentIds.length === 0) return true
     for (var i = 0; i < agentIds.length; i++) {
       if (agentIds[i] !== "hermes" && agentIds[i] !== "grok" && agentIds[i] !== "antigravity"
-          && agentIds[i] !== "opencode-go") return true
+          && agentIds[i] !== "opencode-go" && agentIds[i] !== "claude-hermes") return true
     }
     return false
   }
@@ -727,6 +777,13 @@ Item {
     return root.supervisedCommand(cmd)
   }
 
+  function claudeHermesCommand(kind) {
+    var cmd = [root.binPython3, root.claudeHermesCollectorPath]
+    if (kind === "force") cmd.push("--force")
+    if (kind === "limits") cmd.push("--limits-only")
+    return root.supervisedCommand(cmd)
+  }
+
   function updateCommand(kind, agentIds) {
     var command = [root.omarchyUsageUpdatePath]
     if (kind === "force") command.push("--force")
@@ -740,7 +797,8 @@ Item {
     if (agentIds) {
       for (var i = 0; i < agentIds.length; i++) {
         if (!root.isRetiredProviderId(agentIds[i]) && agentIds[i] !== "hermes" && agentIds[i] !== "grok"
-            && agentIds[i] !== "antigravity" && agentIds[i] !== "opencode-go") command.push(agentIds[i])
+            && agentIds[i] !== "antigravity" && agentIds[i] !== "opencode-go"
+            && agentIds[i] !== "claude-hermes") command.push(agentIds[i])
       }
     }
     return root.supervisedCommand(command)
@@ -748,6 +806,7 @@ Item {
 
   function runUpdate(kind, agentIds) {
     if (updateProcess.running || hermesProcess.running || grokProcess.running || antigravityProcess.running
+        || opencodeGoProcess.running || claudeHermesProcess.running
         || modelHistoryProcess.running || root.modelHistoryRequested || root.primaryLaunchInProgress) {
       // Collapse queued requests to one full rerun; a forced refresh outranks
       // the cheaper kinds it might have been queued behind.
@@ -783,6 +842,11 @@ Item {
       opencodeGoExitGuard.active = true
       opencodeGoProcess.running = true
     }
+    if (claudeHermesWanted(agentIds)) {
+      claudeHermesProcess.command = claudeHermesCommand(kind)
+      claudeHermesExitGuard.active = true
+      claudeHermesProcess.running = true
+    }
     root.primaryLaunchInProgress = false
     Qt.callLater(root.checkPendingUpdate)
     // A launch flag that no process picked up must not leave its guard armed.
@@ -791,6 +855,7 @@ Item {
     if (!grokProcess.running) grokExitGuard.active = false
     if (!antigravityProcess.running) antigravityExitGuard.active = false
     if (!opencodeGoProcess.running) opencodeGoExitGuard.active = false
+    if (!claudeHermesProcess.running) claudeHermesExitGuard.active = false
   }
 
   function refresh() { refreshAll(true) }
@@ -898,6 +963,7 @@ Item {
     var raw = String(id || "")
     var key = raw.toLowerCase()
     if (key === "claude") return "Claude Code"
+    if (key === "claude-hermes") return "Claude (Hermes)"
     if (key === "codex") return "Codex"
     if (key === "fireworks") return "Fireworks"
     if (key === "hermes") return "Hermes"

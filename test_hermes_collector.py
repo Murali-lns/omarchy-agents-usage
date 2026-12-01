@@ -1113,7 +1113,7 @@ class TestHermesCollector(unittest.TestCase):
         """The UI must keep every supported provider slot enabled by default."""
         manifest = json.loads((Path(__file__).parent / "manifest.json").read_text(encoding="utf-8"))
         providers = manifest["barWidget"]["defaults"]["providers"]
-        expected = {"claude", "codex", "fireworks", "hermes", "grok", "antigravity", "opencode-go"}
+        expected = {"claude", "claude-hermes", "codex", "fireworks", "hermes", "grok", "antigravity", "opencode-go"}
         self.assertEqual(set(providers), expected)
         for provider_id in sorted(expected):
             with self.subTest(provider_id=provider_id):

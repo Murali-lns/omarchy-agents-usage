@@ -58,7 +58,7 @@ class TestQmlModelPeriods(unittest.TestCase):
         self.assertIn("opencodeGoProcess.running", pending)
         self.assertRegex(
             pending,
-            r"!updateProcess\.running\s*&&\s*!hermesProcess\.running\s*&&\s*!grokProcess\.running\s*&&\s*!antigravityProcess\.running\s*&&\s*!opencodeGoProcess\.running\s*&&\s*!modelHistoryProcess\.running",
+            r"!updateProcess\.running\s*&&\s*!hermesProcess\.running\s*&&\s*!grokProcess\.running\s*&&\s*!antigravityProcess\.running\s*&&\s*!opencodeGoProcess\.running\s*&&\s*!claudeHermesProcess\.running\s*&&\s*!modelHistoryProcess\.running",
         )
         self.assertIn("grok-collector.py", self.main)
         self.assertIn("function grokWanted", self.main)
@@ -114,11 +114,11 @@ class TestQmlModelPeriods(unittest.TestCase):
 
     def test_manifest_and_primary_collectors_cover_every_supported_provider(self):
         manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "1.11.4")
+        self.assertEqual(manifest["version"], "1.12.0")
         providers = manifest["barWidget"]["defaults"]["providers"]
         self.assertEqual(
             set(providers),
-            {"claude", "codex", "fireworks", "hermes", "grok", "antigravity", "opencode-go"},
+            {"claude", "claude-hermes", "codex", "fireworks", "hermes", "grok", "antigravity", "opencode-go"},
         )
         self.assertTrue(all(config.get("enabled") is True for config in providers.values()))
         self.assertTrue((ROOT / "antigravity-collector.py").exists())

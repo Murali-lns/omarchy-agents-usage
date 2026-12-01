@@ -27,6 +27,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent
 COLLECTORS = (
     "antigravity-collector.py",
+    "claude-hermes-collector.py",
     "grok-collector.py",
     "hermes-collector.py",
     "model-history-collector.py",
