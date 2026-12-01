@@ -133,6 +133,7 @@ Every command the plugin runs (the collectors, the shared Omarchy updater, the b
 
 The supervisor caps what a collector can send to the shell. Inside each collector, every read of external data is bounded too, so a large or hostile input cannot exhaust the collector before its deadline:
 
+- **Claude (Hermes) usage reply:** read with `read(limit + 1)` and discarded past 64 KiB (or when `Content-Length` already exceeds it); a redirect is refused before any body is read.
 - **Antigravity CLI output:** read in chunks while the CLI runs; if it passes 64 KiB the CLI is killed and its output discarded (it is never fully captured first).
 - **Grok ACP replies:** read with `os.read` into the collector's own buffer, never `readline()`. One reply line may be at most 256 KiB and one request may read at most 1 MiB in total, or the request fails.
 - **Hermes database:** the usage query streams rows (no `fetchall`), newest first, stops after 200,000 rows and then says so in the record, and cuts text columns in SQL (session id 128, model 200, route 64 characters).
@@ -148,6 +149,7 @@ The supervisor caps what a collector can send to the shell. Inside each collecto
 | Hermes database | `$HERMES_HOME/state.db` or `~/.hermes/state.db` | Read-only SQLite (`mode=ro`, `query_only`) |
 | OpenCode database | `~/.local/share/opencode/opencode.db` | Read-only SQLite |
 | OpenCode Go key | `OPENCODE_GO_API_KEY` / `OPENCODE_API_KEY`, `~/.hermes/.env`, `~/.local/share/opencode/auth.json` | Read-only, 64 KiB cap |
+| Hermes Claude login | `$HERMES_HOME/auth.json` or `~/.hermes/auth.json` | Read-only, 1 MiB cap; only the access token of the first Hermes-only `anthropic` OAuth entry is used, sent to `https://api.anthropic.com/api/oauth/usage` (10 s timeout, 64 KiB reply cap, redirects refused), never refreshed or written |
 | Grok usage | `$GROK_HOME/sessions/*/usage.json` (default `~/.grok`) | Read-only, 2 MiB per file |
 | Sync folder | the folder set in the widget settings (off by default) | `mkdir -p`, one write-only snapshot, bounded reads |
 | Host name | `/etc/hostname` | Read for the default sync device name |
