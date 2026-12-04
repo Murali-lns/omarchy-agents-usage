@@ -928,10 +928,16 @@ Item {
     return out
   }
 
+  // Opt-in providers read another application's login, so they stay off
+  // until the user switches them on in Settings.
+  readonly property var optInProviderIds: ["claude-hermes"]
+
   function providerEnabled(id) {
     if (root.isRetiredProviderId(id)) return false
-    if (!settings || !settings.providers || !settings.providers[id]) return true
-    return settings.providers[id].enabled !== false
+    var entry = settings && settings.providers ? settings.providers[id] : null
+    if (root.optInProviderIds.indexOf(String(id)) !== -1) return !!entry && entry.enabled === true
+    if (!entry) return true
+    return entry.enabled !== false
   }
 
   // All-time keeps a quiet day from hiding an agent; today's counts admit a

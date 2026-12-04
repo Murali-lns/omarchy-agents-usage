@@ -149,6 +149,7 @@ Panel {
   function harnessEnabled(id) {
     var providers = root.effectiveSettings && root.effectiveSettings.providers ? root.effectiveSettings.providers : ({})
     var entry = providers[String(id)]
+    if ((usage.optInProviderIds || []).indexOf(String(id)) !== -1) return !!entry && entry.enabled === true
     return !entry || entry.enabled !== false
   }
 

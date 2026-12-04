@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.murali-lns.agents-usage",
   "name": "AI Agents Usage",
-  "version": "1.12.0",
+  "version": "1.12.1",
   "author": "Murali-lns",
   "license": "MIT",
   "description": "A native Omarchy bar panel for local usage, limits, pace, and model statistics from Claude Code, a second Claude subscription signed in to Hermes, Codex, Fireworks, Hermes, Grok, Antigravity, and OpenCode Go.",
@@ -29,7 +29,7 @@
           "enabled": true
         },
         "claude-hermes": {
-          "enabled": true
+          "enabled": false
         },
         "codex": {
           "enabled": true

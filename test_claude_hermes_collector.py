@@ -206,5 +206,19 @@ class TestFetch(unittest.TestCase):
         self.assertEqual(_Redirector.seen_tokens, [])
 
 
+class TestOptIn(unittest.TestCase):
+    """Source checks: the collector reads another app's login, so it must not run until enabled."""
+
+    def test_claude_hermes_is_off_until_explicitly_enabled(self):
+        manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
+        self.assertIs(manifest["barWidget"]["defaults"]["providers"]["claude-hermes"]["enabled"], False)
+        main = (ROOT / "Main.qml").read_text(encoding="utf-8")
+        self.assertIn('readonly property var optInProviderIds: ["claude-hermes"]', main)
+        self.assertIn("if (root.optInProviderIds.indexOf(String(id)) !== -1) return !!entry && entry.enabled === true", main)
+        self.assertIn('if (!providerEnabled("claude-hermes")) return false', main)
+        panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
+        self.assertIn("(usage.optInProviderIds || []).indexOf(String(id)) !== -1) return !!entry && entry.enabled === true", panel)
+
+
 if __name__ == "__main__":
     unittest.main()

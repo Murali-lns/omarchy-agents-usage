@@ -1110,14 +1110,14 @@ class TestHermesCollector(unittest.TestCase):
         self.assertFalse((assets / "hermes-light.svg").exists())
 
     def test_manifest_advertises_requested_provider_slots(self):
-        """The UI must keep every supported provider slot enabled by default."""
+        """Every supported slot is advertised; only the opt-in Claude (Hermes) slot starts off."""
         manifest = json.loads((Path(__file__).parent / "manifest.json").read_text(encoding="utf-8"))
         providers = manifest["barWidget"]["defaults"]["providers"]
         expected = {"claude", "claude-hermes", "codex", "fireworks", "hermes", "grok", "antigravity", "opencode-go"}
         self.assertEqual(set(providers), expected)
         for provider_id in sorted(expected):
             with self.subTest(provider_id=provider_id):
-                self.assertTrue(providers[provider_id]["enabled"])
+                self.assertIs(providers[provider_id]["enabled"], provider_id != "claude-hermes")
 
 
 if __name__ == "__main__":
