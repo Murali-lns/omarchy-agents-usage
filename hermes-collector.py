@@ -721,7 +721,7 @@ def atomic_write_record(usage_dir: Path, record: dict[str, Any]) -> Path:
         tmp_file.flush()
         os.fsync(tmp_file.fileno())
 
-    os.chmod(tmp_name, 0o644)
+    os.chmod(tmp_name, 0o600)
     os.replace(tmp_name, target_path)
     return target_path
 

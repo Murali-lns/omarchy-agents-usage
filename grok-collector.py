@@ -269,6 +269,8 @@ def rpc_request(
         while True:
             newline = pending.find(b"\n")
             if newline >= 0:
+                if newline > MAX_RPC_LINE_BYTES:
+                    raise RpcOverflow(f"{method}: reply line over {MAX_RPC_LINE_BYTES} bytes")
                 line = bytes(pending[:newline])
                 del pending[: newline + 1]
                 try:
@@ -726,7 +728,7 @@ def atomic_write_record(usage_dir: Path, record: dict[str, Any]) -> Path:
         tmp_file.write(content)
         tmp_file.flush()
         os.fsync(tmp_file.fileno())
-    os.chmod(tmp_name, 0o644)
+    os.chmod(tmp_name, 0o600)
     os.replace(tmp_name, target_path)
     return target_path
 

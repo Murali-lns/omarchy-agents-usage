@@ -209,6 +209,11 @@ class TestFetch(unittest.TestCase):
 class TestOptIn(unittest.TestCase):
     """Source checks: the collector reads another app's login, so it must not run until enabled."""
 
+    def test_record_is_private_to_the_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = load().atomic_write_record(Path(tmp), {"accountLabel": "work"})
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
     def test_claude_hermes_is_off_until_explicitly_enabled(self):
         manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
         self.assertIs(manifest["barWidget"]["defaults"]["providers"]["claude-hermes"]["enabled"], False)

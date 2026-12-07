@@ -81,8 +81,8 @@ class TestSyncScanHelper(unittest.TestCase):
         self.assertIn("max_total_bytes=2097152", text)
         self.assertIn("max_entries_scanned=1024", text)
         self.assertIn('[[ -L "$f" || ! -f "$f" ]]', text)
-        self.assertIn('head_bin=/usr/bin/head', text)
-        self.assertIn('"$head_bin" -c "$size"', text)
+        self.assertIn('dd_bin=/usr/bin/dd', text)
+        self.assertIn('iflag=nofollow,nonblock,count_bytes', text)
 
     def test_small_files_are_kept_and_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -124,6 +124,25 @@ class TestSyncScanHelper(unittest.TestCase):
         meta = meta_of(out)
         self.assertEqual(meta["skipped"], 2)
         self.assertNotIn("link.json===", out)
+
+    def test_read_refuses_a_symlink_swapped_in_after_the_checks(self):
+        # Neutralise the path checks to stand in for an entry replaced
+        # between the check and the open; the open itself must refuse it.
+        racy = SCRIPT.read_text(encoding="utf-8").replace('[[ -L "$f" || ! -f "$f" ]]', "false")
+        self.assertNotEqual(racy, SCRIPT.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            outside = root / "outside.json"
+            outside.write_text('{"secret":"outside-the-sync-folder"}', encoding="utf-8")
+            directory = root / "sync"
+            directory.mkdir()
+            (directory / "swapped.json").symlink_to(outside)
+            (directory / "real.json").write_text('{"ok":1}', encoding="utf-8")
+            helper = root / "racy-scan.sh"
+            helper.write_text(racy, encoding="utf-8")
+            output = subprocess.run(["bash", str(helper), str(directory)], capture_output=True, text=True, timeout=60).stdout
+        self.assertNotIn("outside-the-sync-folder", output)
+        self.assertIn('{"ok":1}', output)
 
     def test_newline_filenames_are_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -265,7 +284,7 @@ class TestQmlProcessBoundary(unittest.TestCase):
     def test_sync_scan_helper_avoids_path_resolution(self):
         text = SCRIPT.read_text(encoding="utf-8")
         self.assertIn("stat_bin=/usr/bin/stat", text)
-        self.assertIn("head_bin=/usr/bin/head", text)
+        self.assertIn("dd_bin=/usr/bin/dd", text)
         self.assertIn("find_bin=/usr/bin/find", text)
         self.assertLessEqual(text.count("/usr/bin/"), 3)
         self.assertNotIn("$(stat ", text)

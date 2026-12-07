@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 
@@ -419,6 +420,35 @@ class TestGrokCollector(unittest.TestCase):
         self.assertEqual(path.name, "grok.json")
         self.assertEqual(saved["id"], "grok")
         self.assertEqual(saved["name"], "Grok")
+
+    def test_record_is_private_to_the_owner(self):
+        path = self.collector.atomic_write_record(
+            self.xdg_state_home / "omarchy" / "agents" / "usage",
+            self.collector.empty_record("fixture"),
+        )
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_oversized_newline_terminated_reply_is_refused_before_parsing(self):
+        class Sink:
+            def write(self, _data):
+                pass
+
+            def flush(self):
+                pass
+
+        read_fd, write_fd = os.pipe()
+        try:
+            padding = "x" * (self.collector.MAX_RPC_LINE_BYTES + 1)
+            proc = SimpleNamespace(
+                stdin=Sink(),
+                stdout=os.fdopen(read_fd, "rb", closefd=False),
+                _rpc_pending=(json.dumps({"id": 1, "result": {"pad": padding}}) + "\n").encode(),
+            )
+            with self.assertRaises(self.collector.RpcOverflow):
+                self.collector.rpc_request(proc, 1, "session/new", timeout=1)
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
 
     def test_grok_icon_assets_exist_for_runtime_panel(self):
         assets = Path(__file__).parent / "assets"

@@ -13,8 +13,11 @@
 # neither side ever materializes the whole directory. Oversized, empty,
 # non-regular, and symlinked entries are skipped, and a trailing sync-meta
 # block reports kept/skipped/truncated counts. Reads are capped with
-# `head -c` at the checked size, so a file that grows after the size check
-# cannot exceed its budget either.
+# `dd count_bytes` at the checked size, so a file that grows after the size
+# check cannot exceed its budget either. The read opens the entry with
+# O_NOFOLLOW|O_NONBLOCK: the -L/-f checks run on the path before the open, so
+# an entry swapped for a symlink in between must fail the open rather than be
+# followed out of the folder, and one swapped for a FIFO must not block it.
 #
 # Started by Main.qml through supervised-run.sh with a cleared environment;
 # the shebang is never consulted. PATH is not trusted here — every external
@@ -36,7 +39,7 @@ truncated=0
 scanned=0
 
 stat_bin=/usr/bin/stat
-head_bin=/usr/bin/head
+dd_bin=/usr/bin/dd
 find_bin=/usr/bin/find
 
 while IFS= read -r -d '' f; do
@@ -67,8 +70,8 @@ while IFS= read -r -d '' f; do
   total=$((total + size))
   kept=$((kept + 1))
   printf '===%s===\n' "$f"
-  # Skip the size re-check if head fails: a missing file raced a delete.
-  if ! "$head_bin" -c "$size" -- "$f" 2>/dev/null; then
+  # A failed open means the entry raced a delete or a symlink swap.
+  if ! "$dd_bin" if="$f" bs=65536 count="$size" iflag=nofollow,nonblock,count_bytes,fullblock status=none 2>/dev/null; then
     skipped=$((skipped + 1))
     kept=$((kept - 1))
     total=$((total - size))
