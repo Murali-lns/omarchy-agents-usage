@@ -110,6 +110,12 @@ Item {
     onTriggered: root.killLeaked(claudeHermesProcess, claudeHermesExitGuard)
   }
   Timer {
+    id: localModelsDeadlineTimer
+    interval: root.discoveryDeadlineMs
+    repeat: false
+    onTriggered: root.killLeaked(localModelsProcess, localModelsExitGuard)
+  }
+  Timer {
     id: modelHistoryDeadlineTimer
     interval: root.collectorDeadlineMs
     repeat: false
@@ -265,6 +271,11 @@ Item {
     onActiveChanged: if (active) claudeHermesDeadlineTimer.restart()
   }
   QtObject {
+    id: localModelsExitGuard
+    property bool active: false
+    onActiveChanged: if (active) localModelsDeadlineTimer.restart()
+  }
+  QtObject {
     id: modelHistoryExitGuard
     property bool active: false
     onActiveChanged: if (active) modelHistoryDeadlineTimer.restart()
@@ -283,8 +294,13 @@ Item {
   property var agentIds: []
   property var agents: []
   property int dataRevision: 0
+  // Omarchy's stock collector names Antigravity "agy"; this plugin owns that
+  // harness as "antigravity" and stops the stock run from refreshing "agy"
+  // (pluginOwnedStockIds), so an old agy.json is a stale duplicate.
+  readonly property var retiredProviderIds: ["agy"]
+
   function isRetiredProviderId(id) {
-    return false
+    return root.retiredProviderIds.indexOf(String(id || "")) !== -1
   }
 
   // Usage records are never read by this shell directly (no FileView, which
@@ -598,6 +614,65 @@ Item {
         var message = String(text || "")
         if (message.length > root.consoleMessageCapChars) message = message.substring(0, root.consoleMessageCapChars)
         if (message.trim() !== "") console.warn("agents/opencode-go", message.trim())
+      }
+    }
+  }
+
+  // ---------------------------------------------------------- local models
+  // What Omarchy's local-models catalog (omarchy-models, 4.6+) says this
+  // machine can download and run. The helper reads the engine's own files
+  // read-only and under a cap; the engine decides the fit, never this panel.
+  property var localModels: ({ ok: false, reason: "pending" })
+
+  readonly property string localModelsScanPath: {
+    var resolved = Qt.resolvedUrl("local-models-scan.py").toString().replace(/^file:\/\//, "")
+    if (resolved && resolved.indexOf("/") !== -1) {
+      return resolved
+    }
+    return home + "/.config/omarchy/plugins/io.github.murali-lns.agents-usage/local-models-scan.py"
+  }
+
+  function refreshLocalModels() {
+    if (localModelsProcess.running) return
+    localModelsProcess.command = root.supervisedCommand([root.binPython3, root.localModelsScanPath])
+    localModelsExitGuard.active = true
+    localModelsProcess.running = true
+  }
+
+  function parseLocalModels(content) {
+    var parsed = null
+    try {
+      parsed = JSON.parse(String(content || ""))
+    } catch (e) {
+      parsed = null
+    }
+    if (!parsed || typeof parsed !== "object") {
+      root.localModels = ({ ok: false, reason: "unreadable" })
+      return
+    }
+    root.localModels = parsed
+  }
+
+  Process {
+    id: localModelsProcess
+    objectName: "local-models-scan"
+    running: false
+    clearEnvironment: true
+    environment: root.minimalChildEnv
+    workingDirectory: "/"
+    onExited: localModelsExitGuard.active = false
+
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.parseLocalModels(text)
+    }
+
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var message = String(text || "")
+        if (message.length > root.consoleMessageCapChars) message = message.substring(0, root.consoleMessageCapChars)
+        if (message.trim() !== "") console.warn("agents/local-models", message.trim())
       }
     }
   }
@@ -928,6 +1003,20 @@ Item {
     return out
   }
 
+  // The name each record gives itself ("Mistral Vibe", "Z.ai"), so settings
+  // rows read as the vendor writes them instead of a capitalised file id.
+  readonly property var knownProviderNames: {
+    var rev = dataRevision
+    var out = ({})
+    for (var i = 0; i < agents.length; i++) {
+      var record = agents[i] ? agents[i].record : null
+      if (!record || !record.id) continue
+      var name = String(record.name || "").trim()
+      if (name !== "") out[String(record.id)] = name
+    }
+    return out
+  }
+
   // Opt-in providers read another application's login, so they stay off
   // until the user switches them on in Settings.
   readonly property var optInProviderIds: ["claude-hermes"]
@@ -980,6 +1069,8 @@ Item {
     if (key === "google" || key === "gemini") return "Google Gemini"
     if (key === "anthropic") return "Anthropic"
     if (key === "antigravity") return "Antigravity"
+    var recordName = root.knownProviderNames[raw]
+    if (recordName) return recordName
     return raw.charAt(0).toUpperCase() + raw.slice(1)
   }
 

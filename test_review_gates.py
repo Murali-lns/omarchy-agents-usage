@@ -30,6 +30,7 @@ COLLECTORS = (
     "claude-hermes-collector.py",
     "grok-collector.py",
     "hermes-collector.py",
+    "local-models-scan.py",
     "model-history-collector.py",
     "opencode-go-collector.py",
 )

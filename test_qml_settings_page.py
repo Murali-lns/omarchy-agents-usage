@@ -120,5 +120,30 @@ class TestQmlSettingsPage(unittest.TestCase):
                 self.assertTrue((assets / f"{provider_id}-light.png").is_file())
 
 
+    def test_stale_agy_duplicate_is_retired(self):
+        """The plugin owns Antigravity; Omarchy's stale agy record must not list twice."""
+        self.assertIn('readonly property var retiredProviderIds: ["agy"]', self.main)
+        harness = self.block(self.panel, "readonly property var harnessIds", "\n  function harnessEnabled")
+        self.assertIn("!usage.isRetiredProviderId(key)", harness)
+
+    def test_settings_names_come_from_the_records(self):
+        names = self.block(self.main, "function friendlyProviderDisplayName", "\n  function displayProvider")
+        self.assertIn("root.knownProviderNames[raw]", names)
+
+    def test_harness_list_is_searchable(self):
+        self.assertIn("model: root.visibleHarnessIds", self.panel)
+        self.assertIn("blocked: harnessSearch.activeFocus", self.panel)
+        self.assertIn('else if (t === "/" && root.settingsView) harnessSearch.forceActiveFocus()', self.panel)
+        self.assertIn('onSettingsViewChanged: if (!settingsView) harnessQuery = ""', self.panel)
+
+    def test_every_stock_provider_has_a_mark(self):
+        assets = ROOT / "assets"
+        for provider_id in ("copilot", "cursor", "deepseek", "devin", "grokbot", "kimchi", "kimi",
+                            "local", "minimax", "muse", "ollama", "opencode", "opencode-go",
+                            "openrouter", "qwen", "synthetic", "vibe", "zai", "fireworks"):
+            with self.subTest(provider_id=provider_id):
+                self.assertTrue((assets / f"{provider_id}.svg").is_file()
+                                or (assets / f"{provider_id}.png").is_file())
+
 if __name__ == "__main__":
     unittest.main()

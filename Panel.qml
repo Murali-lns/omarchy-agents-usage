@@ -133,7 +133,8 @@ Panel {
   // found and switched back on.
   readonly property var harnessIds: {
     var rev = usage.dataRevision
-    var candidates = ["claude", "claude-hermes", "codex", "fireworks", "hermes", "grok", "opencode-go"]
+    var builtInIds = ["claude", "claude-hermes", "codex", "fireworks", "hermes", "grok", "opencode-go"]
+    var candidates = builtInIds.slice()
     var configured = root.settings && root.settings.providers ? root.settings.providers : ({})
     for (var configuredId in configured) candidates.push(configuredId)
     var records = usage.knownProviderIds || []
@@ -141,9 +142,26 @@ Panel {
     var out = []
     for (var c = 0; c < candidates.length; c++) {
       var key = String(candidates[c] || "").trim()
-      if (key !== "" && out.indexOf(key) === -1) out.push(key)
+      if (key !== "" && out.indexOf(key) === -1 && !usage.isRetiredProviderId(key)) out.push(key)
     }
-    return out
+    // The plugin's own harnesses keep their place up top; the many stock ones
+    // Omarchy can collect follow alphabetically so a name is easy to find.
+    var builtIns = out.slice(0, builtInIds.length)
+    var rest = out.slice(builtInIds.length).sort(function(a, b) {
+      return usage.friendlyProviderDisplayName(a).localeCompare(usage.friendlyProviderDisplayName(b))
+    })
+    return builtIns.concat(rest)
+  }
+
+  property string harnessQuery: ""
+
+  readonly property var visibleHarnessIds: {
+    var query = root.harnessQuery.trim().toLowerCase()
+    if (query === "") return root.harnessIds
+    return root.harnessIds.filter(function(id) {
+      return String(id).toLowerCase().indexOf(query) !== -1
+        || usage.friendlyProviderDisplayName(id).toLowerCase().indexOf(query) !== -1
+    })
   }
 
   function harnessEnabled(id) {
@@ -649,6 +667,32 @@ Panel {
       + 0.0722 * colorChannelLuminance(color.b)
   }
 
+  readonly property var localCatalog: usage.localModels || ({})
+
+  function gibText(value) {
+    var n = Number(value)
+    if (!isFinite(n) || n <= 0) return ""
+    return (n < 10 ? n.toFixed(1).replace(/\.0$/, "") : String(Math.round(n))) + " GB"
+  }
+
+  function localHardwareText() {
+    var hw = root.localCatalog.hardware || {}
+    var parts = []
+    if (root.gibText(hw.vramGib) !== "") parts.push(root.gibText(hw.vramGib) + " VRAM")
+    if (root.gibText(hw.ramGib) !== "") parts.push(root.gibText(hw.ramGib) + " RAM")
+    return parts.join(" · ")
+  }
+
+  function localModelFacts(line) {
+    var facts = []
+    if (root.gibText(line.memoryGib) !== "") facts.push(root.gibText(line.memoryGib) + " memory")
+    if (Number(line.decodeTokS) > 0) facts.push(Math.round(Number(line.decodeTokS)) + " tok/s")
+    if (Number(line.context) > 0) facts.push(Math.round(Number(line.context) / 1024) + "K context")
+    if (line.installed) facts.push("installed")
+    else if (root.gibText(line.downloadGib) !== "") facts.push(root.gibText(line.downloadGib) + " download")
+    return facts.join(" · ")
+  }
+
   // Marks resolve by convention, so a new agent's data file needs nothing
   // from this panel: assets/<id>.png or assets/<id>.svg if it ships one, the
   // module's bar glyph if it doesn't.
@@ -683,6 +727,7 @@ Panel {
   }
 
   onProviderIndexChanged: if (panelFlick) panelFlick.contentY = 0
+  onSettingsViewChanged: if (!settingsView) harnessQuery = ""
   onOpenedChanged: if (opened) {
     settingsView = false
     cursorActive = false
@@ -690,6 +735,7 @@ Panel {
     if (panelFlick) panelFlick.contentY = 0
     root.applyDefaultProvider()
     usage.refreshLimits()
+    usage.refreshLocalModels()
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
 
@@ -753,6 +799,7 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
+      blocked: harnessSearch.activeFocus
 
       onMoveRequested: function(dx, dy) {
         if (dx !== 0 && !root.settingsView) {
@@ -770,6 +817,7 @@ Panel {
       onTextKey: function(t) {
         if (t === "r" || t === "R") root.refreshNow()
         else if (t === "s" || t === "S") root.settingsView = !root.settingsView
+        else if (t === "/" && root.settingsView) harnessSearch.forceActiveFocus()
       }
 
       Flickable {
@@ -1374,6 +1422,80 @@ Panel {
             }
           }
 
+          // ---------- Local models this PC can run ----------
+          PanelSeparator {
+            visible: localModelSection.visible
+            foreground: root.foreground
+          }
+
+          Column {
+            id: localModelSection
+            visible: root.localCatalog.ok === true
+            width: parent.width
+            spacing: Style.spacing.md
+
+            Item {
+              width: parent.width
+              implicitHeight: localModelsHeader.implicitHeight
+
+              PanelSectionHeader {
+                id: localModelsHeader
+                text: "LOCAL MODELS · THIS PC"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                anchors.left: parent.left
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                text: root.localHardwareText()
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                anchors.right: parent.right
+                anchors.verticalCenter: localModelsHeader.verticalCenter
+              }
+            }
+
+            Repeater {
+              model: root.localCatalog.fits || []
+
+              LocalModelRow {
+                required property var modelData
+                width: localModelSection.width
+                line: modelData
+              }
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              visible: (root.localCatalog.fits || []).length === 0
+              width: parent.width
+              text: "None of the " + Number(root.localCatalog.codingCount || 0)
+                + " coding models in Omarchy's catalog can run on this PC yet."
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.WordWrap
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              visible: text !== ""
+              width: parent.width
+              text: {
+                var blocked = root.localCatalog.blocked || []
+                if (blocked.length === 0) return ""
+                var names = blocked.map(function(line) { return String(line.name) })
+                return "Too big for this PC: " + names.join(", ")
+              }
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+          }
+
           Text {
             textFormat: Text.PlainText
             visible: text !== ""
@@ -1425,11 +1547,53 @@ Panel {
 
           PanelSeparator { foreground: root.foreground }
 
-          PanelSectionHeader {
+          Item {
             width: parent.width
-            text: "HARNESSES"
+            implicitHeight: harnessHeader.implicitHeight
+
+            PanelSectionHeader {
+              id: harnessHeader
+              text: "HARNESSES"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              anchors.left: parent.left
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              text: root.harnessQuery.trim() === ""
+                ? root.harnessIds.length + " total"
+                : root.visibleHarnessIds.length + " of " + root.harnessIds.length
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              anchors.right: parent.right
+              anchors.verticalCenter: harnessHeader.verticalCenter
+            }
+          }
+
+          TextField {
+            id: harnessSearch
+            width: parent.width
+            text: root.harnessQuery
+            placeholderText: "Search harnesses  ( / )"
             foreground: root.foreground
-            fontFamily: root.fontFamily
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            verticalPadding: Style.space(5)
+            onTextEdited: root.harnessQuery = text
+            // Esc clears a query first, then hands the keyboard back so the
+            // next Esc leaves settings as before.
+            Keys.onEscapePressed: function(event) {
+              if (text !== "") root.harnessQuery = ""
+              else keyCatcher.forceActiveFocus()
+              event.accepted = true
+            }
+            Keys.onReturnPressed: function(event) {
+              if (root.visibleHarnessIds.length === 1)
+                root.setHarnessEnabled(root.visibleHarnessIds[0], !root.harnessEnabled(root.visibleHarnessIds[0]))
+              event.accepted = true
+            }
           }
 
           Column {
@@ -1438,7 +1602,7 @@ Panel {
             spacing: Style.space(8)
 
             Repeater {
-              model: root.harnessIds
+              model: root.visibleHarnessIds
 
               HarnessRow {
                 required property var modelData
@@ -1449,6 +1613,16 @@ Panel {
                 onToggled: root.setHarnessEnabled(modelData, !checked)
               }
             }
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            visible: root.visibleHarnessIds.length === 0
+            width: parent.width
+            text: "No harness matches \"" + root.harnessQuery.trim() + "\"."
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
           }
 
           Text {
@@ -1602,6 +1776,106 @@ Panel {
       color: root.dim
       font.family: root.fontFamily
       font.pixelSize: Style.font.caption
+    }
+  }
+
+  // One catalog model this PC can run: maker's mark, name, a Recommended chip
+  // on the engine's best pick, and its memory, speed, context and download.
+  // Hover names the command that downloads and starts it.
+  component LocalModelRow: Item {
+    id: localRow
+    property var line: ({})
+
+    implicitHeight: Math.max(localMark.height, localText.implicitHeight) + Style.spacing.sm
+
+    Image {
+      id: localMark
+      property var candidates: root.iconCandidatesForProvider({ providerId: String(localRow.line.vendor || "local") }, root.surface)
+        .concat(root.iconCandidatesForProvider({ providerId: "local" }, root.surface))
+      property string candidatesKey: candidates.join("\n")
+      property int candidateIndex: 0
+      onCandidatesKeyChanged: candidateIndex = 0
+
+      width: Style.font.body
+      height: Style.font.body
+      anchors.left: parent.left
+      anchors.verticalCenter: parent.verticalCenter
+      source: candidateIndex < candidates.length ? candidates[candidateIndex] : ""
+      sourceSize.width: Style.font.body * 2
+      sourceSize.height: Style.font.body * 2
+      fillMode: Image.PreserveAspectFit
+      onStatusChanged: {
+        if (status !== Image.Error || candidateIndex >= candidates.length) return
+        var keyAtError = candidatesKey
+        var indexAtError = candidateIndex
+        Qt.callLater(function() {
+          if (candidatesKey !== keyAtError) return
+          if (candidateIndex !== indexAtError) return
+          candidateIndex++
+        })
+      }
+    }
+
+    Column {
+      id: localText
+      anchors.left: localMark.right
+      anchors.leftMargin: Style.space(8)
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(2)
+
+      Row {
+        spacing: Style.space(8)
+
+        Text {
+          textFormat: Text.PlainText
+          text: String(localRow.line.name || "")
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+        }
+
+        Rectangle {
+          visible: localRow.line.best === true
+          anchors.verticalCenter: parent.verticalCenter
+          radius: height / 2
+          color: root.alpha(root.foreground, 0.10)
+          implicitWidth: bestLabel.implicitWidth + Style.space(12)
+          implicitHeight: bestLabel.implicitHeight + Style.space(4)
+
+          Text {
+            id: bestLabel
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: "Recommended"
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+        }
+      }
+
+      Text {
+        textFormat: Text.PlainText
+        visible: text !== ""
+        width: parent.width
+        text: root.localModelFacts(localRow.line)
+        color: root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        elide: Text.ElideRight
+      }
+    }
+
+    MouseArea {
+      id: localHover
+      anchors.fill: parent
+      hoverEnabled: true
+    }
+
+    PanelToolTip {
+      visible: localHover.containsMouse
+      text: localRow.line.installed ? "omarchy models start " + localRow.line.id : "omarchy models use " + localRow.line.id
     }
   }
 
