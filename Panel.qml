@@ -727,7 +727,10 @@ Panel {
   }
 
   onProviderIndexChanged: if (panelFlick) panelFlick.contentY = 0
-  onSettingsViewChanged: if (!settingsView) harnessQuery = ""
+  onSettingsViewChanged: {
+    if (!settingsView) harnessQuery = ""
+    if (panelFlick) panelFlick.contentY = 0
+  }
   onOpenedChanged: if (opened) {
     settingsView = false
     cursorActive = false

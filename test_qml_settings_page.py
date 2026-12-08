@@ -134,7 +134,7 @@ class TestQmlSettingsPage(unittest.TestCase):
         self.assertIn("model: root.visibleHarnessIds", self.panel)
         self.assertIn("blocked: harnessSearch.activeFocus", self.panel)
         self.assertIn('else if (t === "/" && root.settingsView) harnessSearch.forceActiveFocus()', self.panel)
-        self.assertIn('onSettingsViewChanged: if (!settingsView) harnessQuery = ""', self.panel)
+        self.assertIn('if (!settingsView) harnessQuery = ""', self.panel)
 
     def test_every_stock_provider_has_a_mark(self):
         assets = ROOT / "assets"
