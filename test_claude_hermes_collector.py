@@ -171,6 +171,66 @@ class TestRecord(unittest.TestCase):
         self.assertEqual(record["usageStatusText"], self.c.NO_LOGIN_STATUS)
 
 
+class FakeAccounts:
+    def __init__(self, by_token):
+        self.by_token = by_token
+        self.asked = []
+
+    def __call__(self, token):
+        self.asked.append(token)
+        return self.by_token.get(token, "")
+
+
+class TestSameAccountAsClaudeCode(unittest.TestCase):
+    """A Hermes login of Claude Code's own account must not appear a second time."""
+
+    def setUp(self):
+        self.c = load()
+        self.logins = self.c.hermes_logins(pool(
+            entry("claude-a", "manual:hermes_pkce", 0, token="tok-a"),
+            entry("claude-b", "manual:hermes_pkce", 1, token="tok-b"),
+        ))
+
+    def test_login_of_claude_codes_account_is_skipped_for_the_other_one(self):
+        fetch = FakeFetch()
+        record = self.c.build_record(self.logins, {}, False, NOW_MS, fetch, "uuid-a",
+                                     FakeAccounts({"tok-a": "uuid-a", "tok-b": "uuid-b"}))
+        self.assertEqual(record["accountLabel"], "claude-b")
+        self.assertEqual(fetch.tokens, ["tok-b"])
+        self.assertNotIn("more not shown", record["tierLabel"])
+        self.assertEqual(record["sameAsClaudeCode"], {"claude-a": True, "claude-b": False})
+        self.assertNotIn("uuid-", json.dumps(record))
+
+    def test_only_claude_codes_account_says_so_and_sends_no_usage_request(self):
+        fetch = FakeFetch()
+        record = self.c.build_record(self.logins[:1], {}, False, NOW_MS, fetch, "uuid-a",
+                                     FakeAccounts({"tok-a": "uuid-a"}))
+        self.assertEqual(fetch.tokens, [])
+        self.assertFalse(record["ready"])
+        self.assertEqual(record["usageStatusText"], self.c.SAME_ACCOUNT_STATUS)
+
+    def test_failed_account_check_never_hides_a_login(self):
+        record = self.c.build_record(self.logins, {}, False, NOW_MS, FakeFetch(), "uuid-a", FakeAccounts({}))
+        self.assertEqual(record["accountLabel"], "claude-a")
+        self.assertEqual(record.get("accountsCheckedAtMs", 0), 0)
+
+    def test_unknown_claude_code_account_asks_nothing_extra(self):
+        accounts = FakeAccounts({"tok-a": "uuid-a"})
+        record = self.c.build_record(self.logins, {}, False, NOW_MS, FakeFetch(), "", accounts)
+        self.assertEqual(accounts.asked, [])
+        self.assertEqual(record["accountLabel"], "claude-a")
+
+    def test_verdicts_are_reused_within_the_hour_then_rechecked(self):
+        accounts = FakeAccounts({"tok-a": "uuid-a", "tok-b": "uuid-b"})
+        first = self.c.build_record(self.logins, {}, False, NOW_MS - 600_000, FakeFetch(), "uuid-a", accounts)
+        accounts.asked.clear()
+        again = self.c.build_record(self.logins, first, False, NOW_MS, FakeFetch(), "uuid-a", accounts)
+        self.assertEqual(accounts.asked, [])
+        self.assertEqual(again["accountLabel"], "claude-b")
+        self.c.build_record(self.logins, first, False, NOW_MS + 3_000_000, FakeFetch(), "uuid-a", accounts)
+        self.assertEqual(accounts.asked, ["tok-a", "tok-b"])
+
+
 class _Redirector(http.server.BaseHTTPRequestHandler):
     seen_tokens = []
 
