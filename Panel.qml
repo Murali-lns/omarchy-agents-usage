@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Io
 import qs.Commons
 import qs.Ui
+import "LimitAlerts.js" as LimitAlerts
 
 Panel {
   id: root
@@ -12,7 +13,12 @@ Panel {
   manageIpc: false
 
   readonly property color foreground: bar ? bar.foreground : Color.foreground
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  // Some themes map "urgent" to a cream or grey that reads as normal text, so
+  // a nearly full limit would look like any other. Those get a plain red.
+  readonly property color themeUrgent: bar ? bar.urgent : Color.urgent
+  readonly property color urgent: themeUrgent.hslSaturation > 0.25
+    && (themeUrgent.hslHue < 0.09 || themeUrgent.hslHue > 0.9) && themeUrgent.hslLightness < 0.85
+    ? themeUrgent : "#e5645a"
   readonly property color dim: root.alpha(foreground, 0.70)
   readonly property color surface: Color.popups.background
   readonly property color track: Style.selectedFillFor(foreground, Color.accent)
@@ -32,6 +38,9 @@ Panel {
 
   // Hermes subscription-route selection and state
   property string selectedHermesRouteId: "all"
+  // Folded, the filter is one line naming the current choice.
+  property bool hermesRoutesOpen: false
+  property bool localModelsOpen: false
   readonly property var hermesRoutes: (root.provider && root.provider.providerId === "hermes" && Array.isArray(root.provider.routes))
     ? root.provider.routes
     : []
@@ -209,13 +218,16 @@ Panel {
 
   readonly property var limits: limitWindows(provider)
   readonly property var models: modelRows(provider)
-  readonly property var headline: bindingWindow(provider)
   readonly property var balance: provider ? (provider.balance || null) : null
   // A prepaid account runs low the way a subscription window fills up: the
   // last 10% of the funded credits lights the same alarm.
-  readonly property bool balanceAlarming: !!balance && balance.funded > 0
-    && balance.remaining / balance.funded <= 0.1
-  readonly property bool alarming: (!!headline && headline.percent >= 0.9) || balanceAlarming
+  readonly property bool balanceAlarming: LimitAlerts.balanceLow(balance)
+  // The bar speaks for every enabled provider, not only the tab last opened.
+  readonly property var limitAlerts: LimitAlerts.alerts(providers.map(function(p) {
+    return { name: p.providerName, windows: root.limitWindows(p), balance: p.balance || null,
+             credit: p.balance ? root.formatMoney(p.balance.remaining, p.balance.currency) : "" }
+  }), nowMs)
+  readonly property bool alarming: limitAlerts.length > 0
 
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)) }
   function alpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
@@ -225,6 +237,7 @@ Panel {
     var wrapped = ((index % providers.length) + providers.length) % providers.length
     selectedProviderId = providers[wrapped].providerId
     selectedHermesRouteId = "all"
+    hermesRoutesOpen = false
   }
 
   function refreshNow() {
@@ -316,17 +329,6 @@ Panel {
       }
     }
     return out
-  }
-
-  // The window that decides how much room is left — the fullest one, since
-  // that is what stops the next prompt.
-  function bindingWindow(p) {
-    var windows = limitWindows(p)
-    var best = null
-    for (var i = 0; i < windows.length; i++) {
-      if (!best || windows[i].percent > best.percent) best = windows[i]
-    }
-    return best
   }
 
   function resetMsFor(w) {
@@ -693,19 +695,28 @@ Panel {
     return facts.join(" · ")
   }
 
-  // Marks resolve by convention, so a new agent's data file needs nothing
-  // from this panel: assets/<id>.png or assets/<id>.svg if it ships one, the
-  // module's bar glyph if it doesn't.
+  // The marks this plugin ships: assets/<id>.png for raster ones, .svg for the
+  // rest, with a -light twin where a white mark needs one. Naming them (rather
+  // than probing for files) keeps every failed guess out of the shell's log;
+  // test_qml_settings_page.py holds the lists to what is in assets/. An id
+  // without a mark falls back to a glyph or its initial.
+  readonly property var rasterMarkIds: ["antigravity", "claude", "claude-hermes", "codex", "grok", "hermes"]
+  readonly property var vectorMarkIds: ["alibaba", "copilot", "cursor", "deepseek", "devin", "fireworks", "grokbot",
+    "kimchi", "kimi", "local", "minimax", "muse", "nvidia", "ollama", "opencode", "opencode-go", "openrouter", "qwen",
+    "synthetic", "tencent", "thinkingmachines", "vibe", "zai"]
+  readonly property var singleMarkIds: ["alibaba", "deepseek", "fireworks", "kimchi", "nvidia", "qwen", "tencent", "vibe"]
+
   function iconCandidatesForProvider(p, surfaceColor) {
     if (!p) return []
+    var id = String(p.providerId)
+    var raster = rasterMarkIds.indexOf(id) !== -1
+    if (!raster && vectorMarkIds.indexOf(id) === -1) return []
+    var extension = raster ? ".png" : ".svg"
     var candidates = []
-    var base = "assets/" + p.providerId
-    if (colorLuminance(surfaceColor || Color.background) >= 0.5) {
-      candidates.push(Qt.resolvedUrl(base + "-light.png"))
-      candidates.push(Qt.resolvedUrl(base + "-light.svg"))
-    }
-    candidates.push(Qt.resolvedUrl(base + ".png"))
-    candidates.push(Qt.resolvedUrl(base + ".svg"))
+    var base = "assets/" + id
+    if (colorLuminance(surfaceColor || Color.background) >= 0.5 && singleMarkIds.indexOf(id) === -1)
+      candidates.push(Qt.resolvedUrl(base + "-light" + extension))
+    candidates.push(Qt.resolvedUrl(base + extension))
     return candidates
   }
 
@@ -734,6 +745,8 @@ Panel {
   onOpenedChanged: if (opened) {
     settingsView = false
     cursorActive = false
+    hermesRoutesOpen = false
+    localModelsOpen = false
     nowMs = Date.now()
     if (panelFlick) panelFlick.contentY = 0
     root.applyDefaultProvider()
@@ -748,10 +761,11 @@ Panel {
   }
 
   // Cheap enough to keep running: it only re-evaluates text bindings, and a
-  // stale "resets in 2h" on a panel that is open is worse than a timer.
+  // stale "resets in 2h" on a panel that is open is worse than a timer. Closed,
+  // it ticks slowly so the bar drops a warning once that window has reset.
   Timer {
-    interval: 30000
-    running: root.opened
+    interval: root.opened ? 30000 : 300000
+    running: true
     repeat: true
     onTriggered: root.nowMs = Date.now()
   }
@@ -765,6 +779,10 @@ Panel {
     function toggle(): void { root.toggle() }
     function refresh(): string { root.refreshNow(); return "ok" }
     function next(): string { root.selectProvider(root.providerIndex + 1); return "ok" }
+    function summary(): string {
+      return JSON.stringify({ width: root.width, opened: root.opened, alerts: root.limitAlerts,
+                              provider: root.provider ? root.provider.providerId : "" })
+    }
   }
 
   BarIconButton {
@@ -773,10 +791,30 @@ Panel {
     bar: root.bar
     text: "󱚣"
     active: root.alarming
+    // The dot is the signal; the glyph keeps the bar's own colour.
+    useActiveColor: false
+    tooltipText: root.limitAlerts.length > 0 ? root.limitAlerts.join("\n")
+      : root.provider ? root.provider.providerName + ": "
+        + usage.formatTokenCount(root.todayTokenTotal(root.provider)) + " tokens today"
+      : "AI agent usage"
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton) root.launchAgent()
       else if (buttonCode === Qt.MiddleButton) root.selectProvider(root.providerIndex + 1)
       else root.toggle()
+    }
+
+    Rectangle {
+      visible: root.alarming
+      width: Style.space(8)
+      height: width
+      radius: width / 2
+      color: root.urgent
+      border.width: 1
+      border.color: Color.bar.background
+      anchors.right: parent.right
+      anchors.top: parent.top
+      anchors.rightMargin: Style.space(2)
+      anchors.topMargin: Style.space(3)
     }
   }
 
@@ -994,28 +1032,45 @@ Panel {
           }
 
           // ---------- Hermes subscription route switch ----------
-          Flow {
-            id: hermesRouteBar
+          Column {
             visible: root.showHermesRouteBar
             width: parent.width
-            spacing: Style.space(4)
+            spacing: Style.space(6)
 
-            Repeater {
-              model: root.hermesRoutes
+            DashboardButton {
+              width: parent.width
+              leftAlign: true
+              iconText: root.hermesRoutesOpen ? "\uf077" : "\uf078"
+              iconSize: Style.font.caption
+              text: root.selectedHermesRoute ? String(root.selectedHermesRoute.label || "Route") : "All subscriptions"
+              tooltipText: "Show one subscription's share of Hermes usage"
+              onClicked: root.hermesRoutesOpen = !root.hermesRoutesOpen
+            }
 
-              DashboardButton {
-                required property var modelData
-                required property int index
+            Flow {
+              id: hermesRouteBar
+              visible: root.hermesRoutesOpen
+              width: parent.width
+              spacing: Style.space(4)
 
-                text: modelData.label || "Route"
-                selected: root.selectedHermesRoute
-                  ? root.selectedHermesRoute.id === modelData.id
-                  : (index === 0)
-                fontSize: Style.font.caption
-                verticalPadding: Style.space(4)
-                horizontalPadding: Style.space(8)
-                onClicked: {
-                  root.selectedHermesRouteId = String(modelData.id)
+              Repeater {
+                model: root.hermesRoutes
+
+                DashboardButton {
+                  required property var modelData
+                  required property int index
+
+                  text: modelData.label || "Route"
+                  selected: root.selectedHermesRoute
+                    ? root.selectedHermesRoute.id === modelData.id
+                    : (index === 0)
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(4)
+                  horizontalPadding: Style.space(8)
+                  onClicked: {
+                    root.selectedHermesRouteId = String(modelData.id)
+                    root.hermesRoutesOpen = false
+                  }
                 }
               }
             }
@@ -1051,9 +1106,98 @@ Panel {
             }
           }
 
+          // ---------- Balance / limits ----------
+          // Above the token counts: where a plan has a cap, how much of it is left
+          // is the question that brings you here.
+          Column {
+            id: balanceSection
+            visible: !!root.balance
+            width: parent.width
+            spacing: Style.space(10)
+
+            // The meter shows what is left, not what is used: a prepaid
+            // account drains toward empty rather than filling toward a cap.
+            readonly property real ratio: root.balance && root.balance.funded > 0
+              ? root.clamp(root.balance.remaining / root.balance.funded, 0, 1)
+              : -1
+
+            PanelSectionHeader {
+              width: parent.width
+              text: "BALANCE"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            Item {
+              width: parent.width
+              implicitHeight: Math.max(balanceLabel.implicitHeight, balanceValue.implicitHeight)
+
+              Text {
+                id: balanceLabel
+                text: "Prepaid credits"
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+              }
+
+              Text {
+                id: balanceValue
+                textFormat: Text.PlainText
+                text: root.balance ? root.formatMoney(root.balance.remaining, root.balance.currency) : ""
+                color: root.balanceAlarming ? root.urgent : root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+              }
+            }
+
+            Meter {
+              visible: balanceSection.ratio >= 0
+              width: parent.width
+              value: balanceSection.ratio
+              alarming: root.balanceAlarming
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              visible: text !== ""
+              width: parent.width
+              text: root.balanceDetailText(root.balance)
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+          }
+
+          Column {
+            id: limitsSection
+            visible: root.limits.length > 0
+            width: parent.width
+            spacing: Style.space(10)
+
+            PanelSectionHeader {
+              text: "LIMITS"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            Repeater {
+              model: root.limits
+
+              LimitRow {
+                required property var modelData
+                width: limitsSection.width
+                window: modelData
+              }
+            }
+          }
+
           // ---------- Usage ----------
           PanelSeparator {
-            visible: usageSection.visible
+            visible: usageSection.visible && (balanceSection.visible || limitsSection.visible)
             foreground: root.foreground
           }
 
@@ -1159,199 +1303,32 @@ Panel {
             }
           }
 
-          // ---------- Balance / limits ----------
-          PanelSeparator {
-            visible: balanceSection.visible || limitsSection.visible
-            foreground: root.foreground
-          }
-
-          Column {
-            id: balanceSection
-            visible: !!root.balance
-            width: parent.width
-            spacing: Style.space(10)
-
-            // The meter shows what is left, not what is used: a prepaid
-            // account drains toward empty rather than filling toward a cap.
-            readonly property real ratio: root.balance && root.balance.funded > 0
-              ? root.clamp(root.balance.remaining / root.balance.funded, 0, 1)
-              : -1
-
-            PanelSectionHeader {
-              width: parent.width
-              text: "BALANCE"
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-            }
-
-            Item {
-              width: parent.width
-              implicitHeight: Math.max(balanceLabel.implicitHeight, balanceValue.implicitHeight)
-
-              Text {
-                id: balanceLabel
-                text: "Prepaid credits"
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.body
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-              }
-
-              Text {
-                id: balanceValue
-                textFormat: Text.PlainText
-                text: root.balance ? root.formatMoney(root.balance.remaining, root.balance.currency) : ""
-                color: root.balanceAlarming ? root.urgent : root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-              }
-            }
-
-            Meter {
-              visible: balanceSection.ratio >= 0
-              width: parent.width
-              value: balanceSection.ratio
-              alarming: root.balanceAlarming
-            }
-
-            Text {
-              textFormat: Text.PlainText
-              visible: text !== ""
-              width: parent.width
-              text: root.balanceDetailText(root.balance)
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-            }
-          }
-
-          Column {
-            id: limitsSection
-            visible: root.limits.length > 0 || (!!root.provider && !root.balance)
-            width: parent.width
-            spacing: Style.space(10)
-
-            PanelSectionHeader {
-              text: "LIMITS"
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-            }
-
-            Repeater {
-              model: root.limits
-
-              LimitRow {
-                required property var modelData
-                width: limitsSection.width
-                window: modelData
-              }
-            }
-
-            Text {
-              id: limitsUnavailableText
-              visible: root.limits.length === 0
-              textFormat: Text.PlainText
-              width: parent.width
-              text: "Limit unavailable · Usage only"
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-            }
-          }
-
           // ---------- Hermes Activity (API calls, sessions, active days) ----------
-          PanelSeparator {
-            visible: hermesActivitySection.visible
-            foreground: root.foreground
-          }
-
-          Column {
+          Row {
             id: hermesActivitySection
             visible: !!root.provider && root.provider.providerId === "hermes"
             width: parent.width
-            spacing: Style.space(8)
 
             readonly property var activeSource: root.activeHermesSource
             readonly property int apiCalls: activeSource ? Number(activeSource.apiCallCount || activeSource.totalPrompts || 0) : 0
             readonly property int totalSessions: activeSource ? Number(activeSource.sessions || activeSource.totalSessions || 0) : 0
             readonly property int activeDaysCount: activeSource ? Number(activeSource.activeDays || 0) : 0
 
-            PanelSectionHeader {
-              width: parent.width
-              text: "ACTIVITY"
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-            }
+            ActivityFigure { value: usage.formatTokenCount(hermesActivitySection.apiCalls); label: "API calls" }
+            ActivityFigure { value: String(hermesActivitySection.totalSessions); label: "sessions"; horizontalAlignment: Text.AlignHCenter }
+            ActivityFigure { value: String(hermesActivitySection.activeDaysCount); label: "active days"; horizontalAlignment: Text.AlignRight }
+          }
 
-            Row {
-              width: parent.width
-              spacing: Style.spacing.md
-
-              readonly property real cellWidth: (width - spacing * 2) / 3
-
-              Column {
-                width: parent.cellWidth
-                spacing: Style.space(2)
-                Text {
-                  textFormat: Text.PlainText
-                  text: "API Calls"
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                }
-                Text {
-                  textFormat: Text.PlainText
-                  text: usage.formatTokenCount(hermesActivitySection.apiCalls)
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.heading
-                  font.bold: true
-                }
-              }
-
-              Column {
-                width: parent.cellWidth
-                spacing: Style.space(2)
-                Text {
-                  textFormat: Text.PlainText
-                  text: "Sessions"
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                }
-                Text {
-                  textFormat: Text.PlainText
-                  text: String(hermesActivitySection.totalSessions)
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.heading
-                  font.bold: true
-                }
-              }
-
-              Column {
-                width: parent.cellWidth
-                spacing: Style.space(2)
-                Text {
-                  textFormat: Text.PlainText
-                  text: "Active Days"
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                }
-                Text {
-                  textFormat: Text.PlainText
-                  text: String(hermesActivitySection.activeDaysCount)
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.heading
-                  font.bold: true
-                }
-              }
-            }
+          // A provider without an official quota source says so; it is never guessed.
+          Text {
+            id: limitsUnavailableText
+            visible: !!root.provider && root.limits.length === 0 && !root.balance
+            textFormat: Text.PlainText
+            width: parent.width
+            text: "Limit unavailable · Usage only"
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
           }
 
           // ---------- Models ----------
@@ -1366,35 +1343,45 @@ Panel {
             width: parent.width
             spacing: Style.spacing.md
 
-            PanelSectionHeader {
+            Item {
               width: parent.width
-              text: "TOKENS BY MODEL"
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-            }
+              // Side by side when they fit; a large font puts the filter below.
+              readonly property bool wraps: modelHeader.implicitWidth + Style.space(12) + modelPeriodFilter.implicitWidth > width
+              implicitHeight: wraps ? modelHeader.implicitHeight + Style.spacing.md + modelPeriodFilter.implicitHeight
+                                    : Math.max(modelHeader.implicitHeight, modelPeriodFilter.implicitHeight)
 
-            Flow {
-              id: modelPeriodFilter
-              width: parent.width
-              spacing: Style.spacing.sm
+              PanelSectionHeader {
+                id: modelHeader
+                text: "TOKENS BY MODEL"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                y: parent.wraps ? 0 : Math.round((parent.height - height) / 2)
+              }
 
-              Repeater {
-                model: root.modelPeriods
+              Row {
+                id: modelPeriodFilter
+                spacing: Style.spacing.sm
+                x: parent.wraps ? 0 : parent.width - width
+                anchors.bottom: parent.bottom
 
-                DashboardButton {
-                  required property var modelData
+                Repeater {
+                  model: root.modelPeriods
 
-                  text: modelData.label
-                  selected: root.selectedModelPeriodId === String(modelData.id)
-                  hasCursor: root.cursorActive && selected
-                  fontSize: Style.font.caption
-                  verticalPadding: Style.space(4)
-                  horizontalPadding: Style.space(8)
-                  onClicked: {
-                    root.cursorActive = true
-                    root.selectedModelPeriodId = String(modelData.id)
+                  DashboardButton {
+                    required property var modelData
+
+                    text: modelData.label
+                    selected: root.selectedModelPeriodId === String(modelData.id)
+                    hasCursor: root.cursorActive && selected
+                    fontSize: Style.font.caption
+                    verticalPadding: Style.space(4)
+                    horizontalPadding: Style.space(8)
+                    onClicked: {
+                      root.cursorActive = true
+                      root.selectedModelPeriodId = String(modelData.id)
+                    }
+                    onHovered: function(isHovered) { if (isHovered) root.cursorActive = true }
                   }
-                  onHovered: function(isHovered) { if (isHovered) root.cursorActive = true }
                 }
               }
             }
@@ -1451,17 +1438,40 @@ Panel {
 
               Text {
                 textFormat: Text.PlainText
-                text: root.localHardwareText()
-                color: root.dim
+                text: {
+                  var count = (root.localCatalog.fits || []).length
+                  return (count === 0 ? "None fit" : count + (count === 1 ? " fits" : " fit"))
+                    + "  " + (root.localModelsOpen ? "\uf077" : "\uf078")
+                }
+                color: localToggle.containsMouse ? root.foreground : root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 anchors.right: parent.right
                 anchors.verticalCenter: localModelsHeader.verticalCenter
               }
+
+              MouseArea {
+                id: localToggle
+                anchors.fill: parent
+                anchors.margins: -Style.space(6)
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.localModelsOpen = !root.localModelsOpen
+              }
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              visible: root.localModelsOpen && text !== ""
+              width: parent.width
+              text: root.localHardwareText()
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
             }
 
             Repeater {
-              model: root.localCatalog.fits || []
+              model: root.localModelsOpen ? (root.localCatalog.fits || []) : []
 
               LocalModelRow {
                 required property var modelData
@@ -1472,7 +1482,7 @@ Panel {
 
             Text {
               textFormat: Text.PlainText
-              visible: (root.localCatalog.fits || []).length === 0
+              visible: root.localModelsOpen && (root.localCatalog.fits || []).length === 0
               width: parent.width
               text: "None of the " + Number(root.localCatalog.codingCount || 0)
                 + " coding models in Omarchy's catalog can run on this PC yet."
@@ -1484,7 +1494,7 @@ Panel {
 
             Text {
               textFormat: Text.PlainText
-              visible: text !== ""
+              visible: root.localModelsOpen && text !== ""
               width: parent.width
               text: {
                 var blocked = root.localCatalog.blocked || []
@@ -1702,12 +1712,27 @@ Panel {
     color: root.alpha(root.foreground, selected ? 0.14 : hot || activeFocus ? 0.09 : 0.025)
   }
 
+  // "3414 sessions": a third of the row, all-time like the All Time card.
+  component ActivityFigure: Text {
+    property string value: ""
+    property string label: ""
+    width: parent ? parent.width / 3 : 0
+    textFormat: Text.PlainText
+    text: value + " " + label
+    color: root.dim
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.bodySmall
+    elide: Text.ElideRight
+  }
+
   // A limit window: label and percentage, meter, and reset countdown.
   component LimitRow: Column {
     id: limitRow
     property var window: null
 
-    readonly property bool alarming: window && window.percent >= 0.9
+    readonly property bool expired: LimitAlerts.expired(window, root.nowMs)
+    readonly property bool alarming: !!window && !expired && window.percent >= 0.9
+    opacity: expired ? 0.55 : 1
 
     spacing: Style.space(6)
 
@@ -1770,6 +1795,8 @@ Panel {
         var remainingMs = root.resetMsFor(limitRow.window)
         if (remainingMs > 0) {
           parts.push("Resets in " + root.formatDuration(remainingMs))
+        } else if (limitRow.expired) {
+          parts.push("Has reset since this was measured")
         }
         if (limitRow.window && limitRow.window.status) {
           parts.push(limitRow.window.status)

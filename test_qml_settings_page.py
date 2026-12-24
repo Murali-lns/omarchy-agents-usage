@@ -6,6 +6,7 @@ checks pin the source-level contract of the settings page without loading it.
 
 from pathlib import Path
 import json
+import re
 import unittest
 
 
@@ -28,13 +29,29 @@ class TestQmlSettingsPage(unittest.TestCase):
         end = source.index(end_marker, start)
         return source[start:end]
 
-    def test_icon_resolution_tries_png_before_svg(self):
-        """Raster marks (Hermes) and vector marks share one candidate chain."""
-        resolver = self.block(self.panel, "function iconCandidatesForProvider",
-                              "\n  // Nothing to report")
+    def test_icon_lists_name_exactly_the_shipped_marks(self):
+        """The panel names its marks instead of probing, so the lists must match assets/."""
+        def ids(name):
+            body = self.block(self.panel, f"readonly property var {name}: [", "]")
+            return set(re.findall(r'"([a-z-]+)"', body))
+
+        assets = ROOT / "assets"
+        raster, vector, single = ids("rasterMarkIds"), ids("vectorMarkIds"), ids("singleMarkIds")
+        shipped = {path.stem for path in assets.iterdir()
+                   if path.suffix in (".png", ".svg") and not path.stem.endswith("-light")}
+        self.assertEqual(raster | vector, shipped - {"hermes-usage-panel"})
+        self.assertEqual(raster & vector, set())
+        self.assertLessEqual(single, vector)
+        for mark in raster | vector:
+            extension = ".png" if mark in raster else ".svg"
+            with self.subTest(mark=mark):
+                self.assertTrue((assets / (mark + extension)).is_file())
+                self.assertEqual((assets / (mark + "-light" + extension)).is_file(), mark not in single)
+
+    def test_light_surfaces_get_the_light_twin_first(self):
+        resolver = self.block(self.panel, "function iconCandidatesForProvider", "\n  // Nothing to report")
         self.assertIn("colorLuminance(surfaceColor || Color.background) >= 0.5", resolver)
-        self.assertLess(resolver.index('"-light.png"'), resolver.index('"-light.svg"'))
-        self.assertLess(resolver.index('base + ".png"'), resolver.index('base + ".svg"'))
+        self.assertLess(resolver.index('base + "-light" + extension'), resolver.index("base + extension"))
 
     def test_settings_view_is_reachable_and_reversible(self):
         """The gear and the `s` key open settings; Esc and Back leave it."""
