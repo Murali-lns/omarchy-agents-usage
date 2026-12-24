@@ -466,13 +466,19 @@ Panel {
     return total
   }
 
-  // The All Time card reads the record's cumulative total as published; it
-  // never extrapolates one from the daily window.
+  // The All Time card reads the record's cumulative total as published. Claude
+  // and Grok publish only per-model totals, so those are added up, the same
+  // figures the All time model list shows. It never extrapolates one from the
+  // daily window.
   function allTimeTokenTotal(source) {
     if (!source) return 0
     var total = root.safeTokenNumber(source.totalTokens)
     if (total > 0) return total
-    return root.safeTokenNumber(source.tokens)
+    total = root.safeTokenNumber(source.tokens)
+    if (total > 0) return total
+    var byModel = root.modelPeriodValues(source, "all") || {}
+    for (var id in byModel) total += root.tokenParts(byModel[id]).total
+    return total
   }
 
   function dayOfMonth(date) {
