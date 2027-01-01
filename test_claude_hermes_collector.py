@@ -230,6 +230,22 @@ class TestSameAccountAsClaudeCode(unittest.TestCase):
         self.c.build_record(self.logins, first, False, NOW_MS + 3_000_000, FakeFetch(), "uuid-a", accounts)
         self.assertEqual(accounts.asked, ["tok-a", "tok-b"])
 
+    def test_claude_code_switching_account_is_noticed_at_once(self):
+        accounts = FakeAccounts({"tok-a": "uuid-a", "tok-b": "uuid-b"})
+        first = self.c.build_record(self.logins, {}, False, NOW_MS - 120_000, FakeFetch(), "uuid-a", accounts)
+        self.assertEqual(first["accountLabel"], "claude-b")
+        switched = self.c.build_record(self.logins, first, False, NOW_MS, FakeFetch(), "uuid-b", accounts)
+        self.assertEqual(switched["accountLabel"], "claude-a")
+        self.assertEqual(switched["sameAsClaudeCode"], {"claude-a": False, "claude-b": True})
+        self.assertNotIn("uuid-", json.dumps(switched))
+
+    def test_old_verdicts_are_dropped_when_the_check_fails_after_a_switch(self):
+        accounts = FakeAccounts({"tok-a": "uuid-a", "tok-b": "uuid-b"})
+        first = self.c.build_record(self.logins, {}, False, NOW_MS - 120_000, FakeFetch(), "uuid-a", accounts)
+        switched = self.c.build_record(self.logins, first, False, NOW_MS, FakeFetch(), "uuid-b", FakeAccounts({}))
+        self.assertEqual(switched["accountLabel"], "claude-a")
+        self.assertNotIn("sameAsClaudeCode", switched)
+
 
 class _Redirector(http.server.BaseHTTPRequestHandler):
     seen_tokens = []

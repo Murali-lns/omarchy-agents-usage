@@ -17,9 +17,11 @@ Credential boundary:
     which the stock collector already reports.
   * A Hermes login can still be the same account as Claude Code (signed in
     twice). To avoid showing that account twice, each login's account id is
-    asked from ``https://api.anthropic.com/api/oauth/profile`` (at most hourly)
-    and compared in memory with ``oauthAccount.accountUuid`` from Claude
-    Code's ``~/.claude.json``. Only a yes/no per pool label is kept.
+    asked from ``https://api.anthropic.com/api/oauth/profile`` (at most hourly,
+    or as soon as Claude Code changes account) and compared in memory with
+    ``oauthAccount.accountUuid`` from Claude Code's ``~/.claude.json``. Only a
+    yes/no per pool label is kept, plus a short one-way fingerprint of Claude
+    Code's account id, so a change of account is noticed.
   * Sends the access token only as an ``Authorization`` header to the fixed
     ``https://api.anthropic.com/api/oauth/usage`` endpoint, the same one Claude
     Code's ``/usage`` and the stock collector ask.
@@ -35,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -346,16 +349,23 @@ def _previous_limits(previous: dict[str, Any], label: str) -> tuple[list[dict[st
     return clean, measured
 
 
+def account_fingerprint(account_id: str) -> str:
+    """One-way mark of an account id: tells two accounts apart without storing either."""
+    return hashlib.sha256(f"{AGENT_ID}:{account_id}".encode()).hexdigest()[:16]
+
+
 def same_account_verdicts(logins: list[dict[str, Any]], previous: dict[str, Any], claude_code_id: str,
                           now_ms: int, fetch_account=fetch_account_id) -> tuple[dict[str, bool], int]:
     """Per pool label: is this login Claude Code's own account? Plus when that was checked.
 
     A login whose account could not be checked keeps its earlier verdict, or
     counts as a different account, so a failed check never hides a login.
+    Verdicts about an account Claude Code has since left are not reused.
     """
     if not claude_code_id or not logins:
         return {}, 0
-    raw = previous.get("sameAsClaudeCode")
+    same_subject = previous.get("claudeCodeFingerprint") == account_fingerprint(claude_code_id)
+    raw = previous.get("sameAsClaudeCode") if same_subject else None
     earlier = {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, bool)} if isinstance(raw, dict) else {}
     checked = _as_int(previous.get("accountsCheckedAtMs")) or 0
     labels = [login["label"] for login in logins]
@@ -405,6 +415,7 @@ def build_record(logins: list[dict[str, Any]], previous: dict[str, Any], force: 
     if verdicts:
         record["sameAsClaudeCode"] = verdicts
         record["accountsCheckedAtMs"] = checked
+        record["claudeCodeFingerprint"] = account_fingerprint(claude_code_id)
     logins = [login for login in logins if not verdicts.get(login["label"])]
     if not logins:
         record["usageStatusText"] = SAME_ACCOUNT_STATUS
